@@ -8,8 +8,24 @@
 #include <map>
 #include <sstream>
 #include <string>
-#include <tuple>
 #include <vector>
+
+struct Note {
+    uint64_t startTick;
+    uint64_t endTick;
+    int pitch;
+    int channel;
+    int velocity;
+    double startSeconds;
+    double endSeconds;
+};
+
+struct PendingNote {
+    uint64_t startTick;
+    int pitch;
+    int channel;
+    int velocity;
+};
 
 struct TempoEvent {
     uint64_t tick;
@@ -17,29 +33,13 @@ struct TempoEvent {
     uint64_t order;
 };
 
-struct PendingNote {
-    uint64_t startTick;
+struct TempoSegment {
+    uint64_t tick;
+    long double seconds;
+    uint32_t tempo;
 };
 
-static bool readVLQ(
-    const std::vector<uint8_t>& data,
-    size_t& pos,
-    size_t end,
-    uint32_t& value
-) {
-    value = 0;
-
-    for (int i = 0; i < 4; ++i) {
-        if (pos >= end) return false;
-
-        uint8_t b = data[pos++];
-        value = (value << 7) | (b & 0x7F);
-
-        if ((b & 0x80) == 0) return true;
-    }
-
-    return false;
-}
+static std::vector<Note> g_notes;
 
 static uint16_t read16(const std::vector<uint8_t>& d, size_t p) {
     return (uint16_t(d[p]) << 8) | d[p + 1];
@@ -64,6 +64,26 @@ static bool hasText(
            d[p + 3] == s[3];
 }
 
+static bool readVLQ(
+    const std::vector<uint8_t>& data,
+    size_t& pos,
+    size_t end,
+    uint32_t& value
+) {
+    value = 0;
+
+    for (int i = 0; i < 4; ++i) {
+        if (pos >= end) return false;
+
+        uint8_t b = data[pos++];
+        value = (value << 7) | (b & 0x7F);
+
+        if ((b & 0x80) == 0) return true;
+    }
+
+    return false;
+}
+
 static bool parseTrack(
     const std::vector<uint8_t>& data,
     size_t begin,
@@ -71,11 +91,11 @@ static bool parseTrack(
     int trackNumber,
     std::map<int, std::deque<PendingNote>>& active,
     std::vector<TempoEvent>& tempos,
-    uint64_t& totalNoteOns,
-    int& minPitch,
-    int& maxPitch,
+    uint64_t& noteOnCount,
     uint64_t& lastTick,
     uint64_t& order,
+    int& minPitch,
+    int& maxPitch,
     std::string& error
 ) {
     size_t pos = begin;
@@ -96,7 +116,7 @@ static bool parseTrack(
         if (pos >= end) break;
 
         uint8_t first = data[pos++];
-        uint8_t status;
+        uint8_t status = 0;
         uint8_t data1 = 0;
         bool hasData1 = false;
 
@@ -113,7 +133,7 @@ static bool parseTrack(
             hasData1 = true;
         }
 
-        // Meta event
+        // Meta events
         if (status == 0xFF) {
             runningStatus = 0;
 
@@ -146,11 +166,12 @@ static bool parseTrack(
             continue;
         }
 
-        // SysEx event
+        // SysEx events
         if (status == 0xF0 || status == 0xF7) {
             runningStatus = 0;
 
             uint32_t length = 0;
+
             if (!readVLQ(data, pos, end, length) ||
                 length > end - pos) {
                 error = "Invalid MIDI SysEx length";
@@ -161,7 +182,7 @@ static bool parseTrack(
             continue;
         }
 
-        // Channel event
+        // Channel events
         if (status >= 0x80 && status <= 0xEF) {
             runningStatus = status;
 
@@ -176,6 +197,7 @@ static bool parseTrack(
                     error = "Incomplete MIDI channel event";
                     return false;
                 }
+
                 data1 = data[pos++];
             }
 
@@ -186,34 +208,49 @@ static bool parseTrack(
                     error = "Incomplete MIDI channel data";
                     return false;
                 }
+
                 data2 = data[pos++];
             }
 
+            int pitch = data1 & 0x7F;
+
             bool noteOn = command == 0x90 && data2 > 0;
             bool noteOff =
-                command == 0x80 || (command == 0x90 && data2 == 0);
+                command == 0x80 ||
+                (command == 0x90 && data2 == 0);
+
+            int key =
+                (trackNumber * 16 + channel) * 128 + pitch;
 
             if (noteOn) {
-                int pitch = data1 & 0x7F;
-                int key =
-                    (trackNumber * 16 + channel) * 128 + pitch;
+                active[key].push_back({
+                    tick,
+                    pitch,
+                    channel,
+                    int(data2)
+                });
 
-                active[key].push_back({tick});
-                totalNoteOns++;
-
+                noteOnCount++;
                 minPitch = std::min(minPitch, pitch);
                 maxPitch = std::max(maxPitch, pitch);
             }
 
             if (noteOff) {
-                int pitch = data1 & 0x7F;
-                int key =
-                    (trackNumber * 16 + channel) * 128 + pitch;
-
                 auto it = active.find(key);
 
                 if (it != active.end() && !it->second.empty()) {
+                    PendingNote pending = it->second.front();
                     it->second.pop_front();
+
+                    g_notes.push_back({
+                        pending.startTick,
+                        tick,
+                        pending.pitch,
+                        pending.channel,
+                        pending.velocity,
+                        0.0,
+                        0.0
+                    });
 
                     if (it->second.empty()) {
                         active.erase(it);
@@ -228,8 +265,12 @@ static bool parseTrack(
         runningStatus = 0;
 
         int systemLength = 0;
-        if (status == 0xF1 || status == 0xF3) systemLength = 1;
-        else if (status == 0xF2) systemLength = 2;
+
+        if (status == 0xF1 || status == 0xF3) {
+            systemLength = 1;
+        } else if (status == 0xF2) {
+            systemLength = 2;
+        }
 
         if (systemLength > int(end - pos)) {
             error = "Incomplete MIDI system event";
@@ -242,15 +283,36 @@ static bool parseTrack(
     return true;
 }
 
+static long double tickToSeconds(
+    uint64_t tick,
+    const std::vector<TempoSegment>& segments,
+    uint16_t division
+) {
+    auto it = std::upper_bound(
+        segments.begin(),
+        segments.end(),
+        tick,
+        [](uint64_t value, const TempoSegment& segment) {
+            return value < segment.tick;
+        }
+    );
+
+    if (it != segments.begin()) --it;
+
+    return it->seconds +
+        (long double)(tick - it->tick) * it->tempo /
+        ((long double)division * 1000000.0L);
+}
+
 static std::string parseMidiFile(const std::string& path) {
+    g_notes.clear();
+
     std::vector<uint8_t> data;
 
     {
         std::ifstream file(path, std::ios::binary);
 
-        if (!file) {
-            return "ERROR: Cannot open MIDI file";
-        }
+        if (!file) return "ERROR: Cannot open MIDI file";
 
         file.seekg(0, std::ios::end);
         std::streamsize size = file.tellg();
@@ -288,7 +350,7 @@ static std::string parseMidiFile(const std::string& path) {
     }
 
     if (division & 0x8000) {
-        return "ERROR: SMPTE time division is not supported yet";
+        return "ERROR: SMPTE time division not supported";
     }
 
     size_t pos = 8 + headerLength;
@@ -296,7 +358,7 @@ static std::string parseMidiFile(const std::string& path) {
     std::map<int, std::deque<PendingNote>> active;
     std::vector<TempoEvent> tempos;
 
-    uint64_t noteOns = 0;
+    uint64_t noteOnCount = 0;
     uint64_t lastTick = 0;
     uint64_t order = 0;
 
@@ -326,7 +388,7 @@ static std::string parseMidiFile(const std::string& path) {
         size_t trackBegin = pos + 8;
 
         if (trackLength > data.size() - trackBegin) {
-            return "ERROR: MIDI track is incomplete";
+            return "ERROR: MIDI track incomplete";
         }
 
         size_t trackEnd = trackBegin + trackLength;
@@ -338,13 +400,14 @@ static std::string parseMidiFile(const std::string& path) {
             track,
             active,
             tempos,
-            noteOns,
-            minPitch,
-            maxPitch,
+            noteOnCount,
             lastTick,
             order,
+            minPitch,
+            maxPitch,
             error
         )) {
+            g_notes.clear();
             return "ERROR: " + error;
         }
 
@@ -352,11 +415,26 @@ static std::string parseMidiFile(const std::string& path) {
         pos = trackEnd;
     }
 
-    if (noteOns == 0) {
+    // Close notes that have no matching Note Off.
+    for (auto& entry : active) {
+        for (const auto& pending : entry.second) {
+            g_notes.push_back({
+                pending.startTick,
+                std::max(pending.startTick, lastTick),
+                pending.pitch,
+                pending.channel,
+                pending.velocity,
+                0.0,
+                0.0
+            });
+        }
+    }
+
+    if (noteOnCount == 0) {
         return "ERROR: No MIDI notes found";
     }
 
-    // Convert MIDI ticks to seconds using tempo changes.
+    // Sort tempo changes by tick and original event order.
     std::sort(
         tempos.begin(),
         tempos.end(),
@@ -366,46 +444,69 @@ static std::string parseMidiFile(const std::string& path) {
         }
     );
 
-    long double seconds = 0.0L;
-    uint64_t previousTick = 0;
-    uint32_t currentTempo = 500000;
+    // Build a fast tick-to-seconds conversion map.
+    std::vector<TempoSegment> segments;
+    segments.push_back({0, 0.0L, 500000});
 
     for (const auto& tempo : tempos) {
-        if (tempo.tick > lastTick) break;
+        TempoSegment& last = segments.back();
 
-        if (tempo.tick > previousTick) {
-            seconds +=
-                (long double)(tempo.tick - previousTick) *
-                currentTempo /
-                ((long double)division * 1000000.0L);
+        if (tempo.tick == last.tick) {
+            last.tempo = tempo.microseconds;
+            continue;
         }
 
-        previousTick = tempo.tick;
-        currentTempo = tempo.microseconds;
+        long double newSeconds =
+            last.seconds +
+            (long double)(tempo.tick - last.tick) *
+            last.tempo /
+            ((long double)division * 1000000.0L);
+
+        segments.push_back({
+            tempo.tick,
+            newSeconds,
+            tempo.microseconds
+        });
     }
 
-    if (lastTick > previousTick) {
-        seconds +=
-            (long double)(lastTick - previousTick) *
-            currentTempo /
-            ((long double)division * 1000000.0L);
+    for (auto& note : g_notes) {
+        note.startSeconds = (double)tickToSeconds(
+            note.startTick, segments, division
+        );
+
+        note.endSeconds = (double)tickToSeconds(
+            note.endTick, segments, division
+        );
     }
+
+    std::sort(
+        g_notes.begin(),
+        g_notes.end(),
+        [](const Note& a, const Note& b) {
+            if (a.startSeconds != b.startSeconds) {
+                return a.startSeconds < b.startSeconds;
+            }
+            return a.pitch < b.pitch;
+        }
+    );
+
+    long double duration = tickToSeconds(
+        lastTick, segments, division
+    );
 
     std::ostringstream out;
 
-    out << "FULL MIDI PARSE SUCCESS\n";
+    out << "FULL MIDI NOTE PARSE SUCCESS\n";
     out << "Format: " << format << "\n";
     out << "Tracks: " << parsedTracks << "\n";
     out << "Ticks per quarter: " << division << "\n";
-    out << "Note On events: " << noteOns << "\n";
-    out << "Pitch range: " << minPitch
-        << " - " << maxPitch << "\n";
-    out << "Unique pitch count: "
-        << (maxPitch - minPitch + 1) << "\n";
-    out << "Duration: " << std::fixed
-        << std::setprecision(3)
-        << (double)seconds << " seconds\n\n";
-    out << "C++ MIDI PARSER V5.1 READY";
+    out << "Note On events: " << noteOnCount << "\n";
+    out << "Paired notes: " << g_notes.size() << "\n";
+    out << "Pitch range: " << minPitch << " - " << maxPitch << "\n";
+    out << "Unique pitch count: " << maxPitch - minPitch + 1 << "\n";
+    out << "Duration: " << std::fixed << std::setprecision(3)
+        << (double)duration << " seconds\n\n";
+    out << "C++ NOTE DATA ENGINE V5.2 READY";
 
     return out.str();
 }
@@ -416,7 +517,7 @@ Java_com_akbar_blackmidiplayer_MainActivity_nativeStatus(
     JNIEnv* env,
     jobject
 ) {
-    return env->NewStringUTF("Black MIDI C++ Engine V5.1 Ready");
+    return env->NewStringUTF("Black MIDI C++ Engine V5.2 Ready");
 }
 
 extern "C"
@@ -440,5 +541,50 @@ Java_com_akbar_blackmidiplayer_MainActivity_nativeLoadMidi(
     env->ReleaseStringUTFChars(path, chars);
 
     std::string result = parseMidiFile(filePath);
+
     return env->NewStringUTF(result.c_str());
+}
+
+// Return note data as:
+// [start seconds, end seconds, pitch, channel, velocity, ...]
+extern "C"
+JNIEXPORT jfloatArray JNICALL
+Java_com_akbar_blackmidiplayer_MainActivity_nativeGetNotes(
+    JNIEnv* env,
+    jobject
+) {
+    const size_t valuesPerNote = 5;
+    size_t totalValues = g_notes.size() * valuesPerNote;
+
+    if (totalValues > 2147483647) {
+        return nullptr;
+    }
+
+    jfloatArray result = env->NewFloatArray(
+        static_cast<jsize>(totalValues)
+    );
+
+    if (result == nullptr) return nullptr;
+
+    std::vector<jfloat> values;
+    values.reserve(totalValues);
+
+    for (const auto& note : g_notes) {
+        values.push_back(static_cast<jfloat>(note.startSeconds));
+        values.push_back(static_cast<jfloat>(note.endSeconds));
+        values.push_back(static_cast<jfloat>(note.pitch));
+        values.push_back(static_cast<jfloat>(note.channel));
+        values.push_back(static_cast<jfloat>(note.velocity));
+    }
+
+    if (!values.empty()) {
+        env->SetFloatArrayRegion(
+            result,
+            0,
+            static_cast<jsize>(values.size()),
+            values.data()
+        );
+    }
+
+    return result;
 }
