@@ -11,15 +11,16 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.ImageView
 import android.net.Uri
+import android.provider.MediaStore
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
 
 class MainActivity : Activity() {
 
     private lateinit var statusText: TextView
     private lateinit var preview: ImageView
 
-    // Data not: 5 nilai untuk setiap not.
     private var noteData: FloatArray? = null
 
     private external fun nativeStatus(): String
@@ -73,12 +74,16 @@ class MainActivity : Activity() {
 
         val midiButton = Button(this).apply {
             text = "PILIH FILE MIDI"
-            setOnClickListener { openMidiPicker() }
+            setOnClickListener {
+                openMidiPicker()
+            }
         }
 
         val backgroundButton = Button(this).apply {
             text = "PILIH BACKGROUND"
-            setOnClickListener { openBackgroundPicker() }
+            setOnClickListener {
+                openBackgroundPicker()
+            }
         }
 
         preview = ImageView(this).apply {
@@ -159,7 +164,7 @@ class MainActivity : Activity() {
     }
 
     private fun openBackgroundPicker() {
-        val intent = Intent(Intent.ACTION_PICK_IMAGES)
+        val intent = Intent(MediaStore.ACTION_PICK_IMAGES)
         startActivityForResult(intent, REQUEST_BACKGROUND)
     }
 
@@ -178,6 +183,7 @@ class MainActivity : Activity() {
 
         when (requestCode) {
             REQUEST_MIDI -> loadMidi(uri)
+
             REQUEST_BACKGROUND -> {
                 preview.setImageURI(uri)
             }
@@ -191,6 +197,7 @@ class MainActivity : Activity() {
             val midiFile = File(cacheDir, "selected_song.mid")
 
             contentResolver.openInputStream(uri).use { input ->
+
                 if (input == null) {
                     statusText.text = "ERROR: Cannot open MIDI"
                     return
@@ -201,7 +208,7 @@ class MainActivity : Activity() {
                 }
             }
 
-            // Jalankan parser C++.
+            // Parse MIDI menggunakan C++.
             val result = nativeLoadMidi(midiFile.absolutePath)
 
             if (!result.startsWith("FULL MIDI NOTE PARSE SUCCESS")) {
@@ -210,9 +217,10 @@ class MainActivity : Activity() {
                 return
             }
 
-            statusText.text = "$result\n\nMENGAMBIL DATA NOT..."
+            statusText.text =
+                "$result\n\nMENGAMBIL DATA NOT..."
 
-            // Ambil seluruh data not sekaligus.
+            // Ambil seluruh data not dari C++.
             val received = nativeGetNotes()
 
             if (received == null || received.size % 5 != 0) {
@@ -229,7 +237,6 @@ class MainActivity : Activity() {
             var minPitch = 127
             var maxPitch = 0
 
-            // Pitch berada pada indeks ke-2 setiap kelompok.
             for (i in 0 until noteCount) {
                 val pitch = received[i * 5 + 2].toInt()
 
@@ -240,16 +247,24 @@ class MainActivity : Activity() {
             val dataSizeKB =
                 received.size * 4.0 / 1024.0
 
+            val formattedSize = String.format(
+                Locale.US,
+                "%.2f",
+                dataSizeKB
+            )
+
             statusText.text =
                 "$result\n\n" +
                 "ANDROID NOTE DATA BRIDGE SUCCESS\n" +
                 "Received notes: $noteCount\n" +
                 "Float values: ${received.size}\n" +
                 "Pitch range: $minPitch - $maxPitch\n" +
-                "Data size: ${"%.2f".format(dataSizeKB)} KB\n\n" +
+                "Data size: $formattedSize KB\n\n" +
                 "ANDROID NOTE DATA READY"
 
         } catch (e: Exception) {
+            noteData = null
+
             statusText.text =
                 "ERROR: ${e.javaClass.simpleName}\n${e.message}"
         }
