@@ -17,6 +17,14 @@ class MainActivity : Activity() {
 
     private lateinit var preview: ImageView
 
+    private external fun nativeStatus(): String
+
+    companion object {
+        init {
+            System.loadLibrary("blackmidi")
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -33,10 +41,16 @@ class MainActivity : Activity() {
         title.gravity = Gravity.CENTER
 
         val subtitle = TextView(this)
-        subtitle.text = "Version 5.0"
+        subtitle.text = "VERSION 5.0"
         subtitle.textSize = 16f
         subtitle.setTextColor(Color.LTGRAY)
         subtitle.gravity = Gravity.CENTER
+
+        val status = TextView(this)
+        status.text = nativeStatus()
+        status.textSize = 14f
+        status.setTextColor(Color.GREEN)
+        status.gravity = Gravity.CENTER
 
         val button = Button(this)
         button.text = "PILIH BACKGROUND"
@@ -51,33 +65,27 @@ class MainActivity : Activity() {
 
         layout.addView(title)
         layout.addView(subtitle)
+        layout.addView(status)
         layout.addView(button)
+
         layout.addView(
             preview,
-            LinearLayout.LayoutParams(
-                600, 400
-            )
+            LinearLayout.LayoutParams(600, 400)
         )
 
         setContentView(layout)
     }
 
     private fun openGallery() {
-        try {
-            val intent = if (Build.VERSION.SDK_INT >= 33) {
-                Intent(MediaStore.ACTION_PICK_IMAGES)
-            } else {
-                Intent(Intent.ACTION_GET_CONTENT).apply {
-                    type = "image/*"
-                }
+        val intent = if (Build.VERSION.SDK_INT >= 33) {
+            Intent(MediaStore.ACTION_PICK_IMAGES)
+        } else {
+            Intent(Intent.ACTION_GET_CONTENT).apply {
+                type = "image/*"
             }
-
-            startActivityForResult(intent, 100)
-        } catch (e: Exception) {
-            val fallback = Intent(Intent.ACTION_GET_CONTENT)
-            fallback.type = "image/*"
-            startActivityForResult(fallback, 100)
         }
+
+        startActivityForResult(intent, 100)
     }
 
     @Deprecated("Legacy activity result")
@@ -86,9 +94,7 @@ class MainActivity : Activity() {
         resultCode: Int,
         data: Intent?
     ) {
-        super.onActivityResult(
-            requestCode, resultCode, data
-        )
+        super.onActivityResult(requestCode, resultCode, data)
 
         if (requestCode == 100 &&
             resultCode == RESULT_OK &&
