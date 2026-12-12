@@ -5,18 +5,19 @@ import android.app.Activity
 import android.os.Bundle
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.widget.ImageView
 import android.net.Uri
 import android.provider.MediaStore
 import android.opengl.GLSurfaceView
+import android.content.res.ColorStateList
 import java.io.File
 import java.io.FileOutputStream
-import java.util.Locale
 
 class MainActivity : Activity() {
 
@@ -37,6 +38,12 @@ class MainActivity : Activity() {
         }
     }
 
+    private val bgColor = Color.rgb(7, 10, 18)
+    private val panelColor = Color.rgb(20, 29, 45)
+    private val greenColor = Color.rgb(20, 170, 90)
+    private val blueColor = Color.rgb(35, 100, 190)
+    private val redColor = Color.rgb(175, 48, 55)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -44,9 +51,7 @@ class MainActivity : Activity() {
             View.SYSTEM_UI_FLAG_FULLSCREEN or
             View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
             View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
-            View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
-            View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
-            View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+            View.SYSTEM_UI_FLAG_LAYOUT_STABLE
 
         renderer = PianoRenderer()
         createInterface()
@@ -54,96 +59,159 @@ class MainActivity : Activity() {
         statusText.text = nativeStatus()
     }
 
+    private fun createButton(
+        label: String,
+        color: Int,
+        action: () -> Unit
+    ): Button {
+        return Button(this).apply {
+            text = label
+            textSize = 13f
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            typeface = Typeface.DEFAULT_BOLD
+            backgroundTintList = ColorStateList.valueOf(color)
+            setPadding(4, 0, 4, 0)
+            minHeight = 46
+            minimumHeight = 46
+            setOnClickListener { action() }
+        }
+    }
+
     private fun createInterface() {
+
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.rgb(7, 10, 18))
-            setPadding(8, 5, 8, 5)
+            gravity = Gravity.CENTER
+            setBackgroundColor(bgColor)
+            setPadding(8, 4, 8, 4)
+            keepScreenOn = true
         }
+
+        // TOP BUTTONS
 
         val topRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
 
-        val midiButton = Button(this).apply {
-            text = "PILIH MIDI"
-            textSize = 12f
-            setOnClickListener { openMidiPicker() }
+        val midiButton = createButton(
+            "♫  PILIH MIDI",
+            blueColor
+        ) {
+            openMidiPicker()
         }
 
-        val backgroundButton = Button(this).apply {
-            text = "PILIH FOTO"
-            textSize = 12f
-            setOnClickListener { openBackgroundPicker() }
+        val photoButton = createButton(
+            "▣  PILIH FOTO",
+            panelColor
+        ) {
+            openBackgroundPicker()
         }
 
         topRow.addView(
             midiButton,
-            LinearLayout.LayoutParams(0, 48, 1f)
+            LinearLayout.LayoutParams(0, 46, 1f).apply {
+                setMargins(3, 2, 3, 2)
+            }
         )
 
         topRow.addView(
-            backgroundButton,
-            LinearLayout.LayoutParams(0, 48, 1f)
+            photoButton,
+            LinearLayout.LayoutParams(0, 46, 1f).apply {
+                setMargins(3, 2, 3, 2)
+            }
         )
 
+        // STATUS
+
         statusText = TextView(this).apply {
+            text = "BLACK MIDI PLAYER V5.6"
             textSize = 12f
-            setTextColor(Color.rgb(0, 230, 90))
+            setTextColor(Color.rgb(30, 230, 110))
             gravity = Gravity.CENTER
-            maxLines = 3
-            setPadding(4, 3, 4, 3)
+            maxLines = 2
+            setPadding(4, 5, 4, 5)
+            typeface = Typeface.MONOSPACE
         }
+
+        // OPENGL VISUALIZER
 
         glView = GLSurfaceView(this).apply {
             setEGLContextClientVersion(2)
             setRenderer(renderer)
             renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
+
+            setBackgroundColor(Color.TRANSPARENT)
         }
+
+        // BOTTOM CONTROLS
 
         val controlRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
 
-        val playButton = Button(this).apply {
-            text = "PLAY"
-            setOnClickListener { renderer.play() }
+        val playButton = createButton(
+            "▶  PLAY",
+            greenColor
+        ) {
+            renderer.play()
+            statusText.text = "PLAYING"
         }
 
-        val pauseButton = Button(this).apply {
-            text = "PAUSE"
-            setOnClickListener { renderer.pause() }
+        val pauseButton = createButton(
+            "Ⅱ  PAUSE",
+            blueColor
+        ) {
+            renderer.pause()
+            statusText.text = "PAUSED"
         }
 
-        val stopButton = Button(this).apply {
-            text = "STOP"
-            setOnClickListener { renderer.stop() }
+        val stopButton = createButton(
+            "■  STOP",
+            redColor
+        ) {
+            renderer.stop()
+            statusText.text = "STOPPED"
         }
 
         controlRow.addView(
             playButton,
-            LinearLayout.LayoutParams(0, 48, 1f)
+            LinearLayout.LayoutParams(0, 48, 1f).apply {
+                setMargins(3, 3, 3, 3)
+            }
         )
 
         controlRow.addView(
             pauseButton,
-            LinearLayout.LayoutParams(0, 48, 1f)
+            LinearLayout.LayoutParams(0, 48, 1f).apply {
+                setMargins(3, 3, 3, 3)
+            }
         )
 
         controlRow.addView(
             stopButton,
-            LinearLayout.LayoutParams(0, 48, 1f)
+            LinearLayout.LayoutParams(0, 48, 1f).apply {
+                setMargins(3, 3, 3, 3)
+            }
         )
 
-        root.addView(topRow)
+        // BUILD LAYOUT
+
+        root.addView(
+            topRow,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
 
         root.addView(
             statusText,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
+                34
             )
         )
 
@@ -156,7 +224,13 @@ class MainActivity : Activity() {
             )
         )
 
-        root.addView(controlRow)
+        root.addView(
+            controlRow,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                54
+            )
+        )
 
         setContentView(root)
     }
@@ -202,7 +276,7 @@ class MainActivity : Activity() {
 
             REQUEST_BACKGROUND -> {
                 statusText.text =
-                    "Foto dipilih. Integrasi background menyusul."
+                    "FOTO DIPILIH - integrasi background menyusul"
             }
         }
     }
@@ -212,12 +286,15 @@ class MainActivity : Activity() {
 
         Thread {
             try {
-                val midiFile = File(cacheDir, "selected_song.mid")
+                val midiFile =
+                    File(cacheDir, "selected_song.mid")
 
                 contentResolver.openInputStream(uri).use { input ->
+
                     if (input == null) {
                         runOnUiThread {
-                            statusText.text = "ERROR: File tidak bisa dibuka"
+                            statusText.text =
+                                "ERROR: File tidak bisa dibuka"
                         }
                         return@Thread
                     }
@@ -227,9 +304,13 @@ class MainActivity : Activity() {
                     }
                 }
 
-                val result = nativeLoadMidi(midiFile.absolutePath)
+                val result =
+                    nativeLoadMidi(midiFile.absolutePath)
 
-                if (!result.startsWith("FULL MIDI NOTE PARSE SUCCESS")) {
+                if (!result.startsWith(
+                        "FULL MIDI NOTE PARSE SUCCESS"
+                    )
+                ) {
                     runOnUiThread {
                         statusText.text = result
                     }
@@ -238,9 +319,12 @@ class MainActivity : Activity() {
 
                 val received = nativeGetNotes()
 
-                if (received == null || received.size % 5 != 0) {
+                if (received == null ||
+                    received.size % 5 != 0
+                ) {
                     runOnUiThread {
-                        statusText.text = "ERROR: Data not tidak valid"
+                        statusText.text =
+                            "ERROR: Data note tidak valid"
                     }
                     return@Thread
                 }
@@ -251,7 +335,9 @@ class MainActivity : Activity() {
                 var maxPitch = 0
 
                 for (i in 0 until noteCount) {
-                    val pitch = received[i * 5 + 2].toInt()
+                    val pitch =
+                        received[i * 5 + 2].toInt()
+
                     minPitch = minOf(minPitch, pitch)
                     maxPitch = maxOf(maxPitch, pitch)
                 }
@@ -259,10 +345,8 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     renderer.setNotes(received)
 
-                    val pitchRange = "$minPitch-$maxPitch"
-
                     statusText.text =
-                        "VISUALIZER READY | Notes: $noteCount | Pitch: $pitchRange"
+                        "READY | Notes: $noteCount | Pitch: $minPitch-$maxPitch"
 
                     glView.requestRender()
                 }
