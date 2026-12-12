@@ -6,12 +6,14 @@ import android.os.Bundle
 import android.content.Intent
 import android.graphics.Color
 import android.view.Gravity
+import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.ImageView
 import android.net.Uri
 import android.provider.MediaStore
+import android.opengl.GLSurfaceView
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
@@ -19,9 +21,8 @@ import java.util.Locale
 class MainActivity : Activity() {
 
     private lateinit var statusText: TextView
-    private lateinit var preview: ImageView
-
-    private var noteData: FloatArray? = null
+    private lateinit var glView: GLSurfaceView
+    private lateinit var renderer: PianoRenderer
 
     private external fun nativeStatus(): String
     private external fun nativeLoadMidi(path: String): String
@@ -39,73 +40,104 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        window.decorView.systemUiVisibility =
+            View.SYSTEM_UI_FLAG_FULLSCREEN or
+            View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+            View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+            View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+            View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+
+        renderer = PianoRenderer()
         createInterface()
+
         statusText.text = nativeStatus()
     }
 
     private fun createInterface() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(22, 12, 22, 12)
-            setBackgroundColor(Color.rgb(10, 13, 22))
+            setBackgroundColor(Color.rgb(7, 10, 18))
+            setPadding(8, 5, 8, 5)
         }
 
-        val title = TextView(this).apply {
-            text = "BLACK MIDI PLAYER"
-            textSize = 28f
-            setTextColor(Color.WHITE)
+        val topRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-        }
-
-        val version = TextView(this).apply {
-            text = "VERSION 5.3"
-            textSize = 17f
-            setTextColor(Color.LTGRAY)
-            gravity = Gravity.CENTER
-        }
-
-        statusText = TextView(this).apply {
-            textSize = 17f
-            setTextColor(Color.rgb(0, 230, 70))
-            gravity = Gravity.CENTER
-            setPadding(4, 12, 4, 12)
         }
 
         val midiButton = Button(this).apply {
-            text = "PILIH FILE MIDI"
-            setOnClickListener {
-                openMidiPicker()
-            }
+            text = "PILIH MIDI"
+            textSize = 12f
+            setOnClickListener { openMidiPicker() }
         }
 
         val backgroundButton = Button(this).apply {
-            text = "PILIH BACKGROUND"
-            setOnClickListener {
-                openBackgroundPicker()
-            }
+            text = "PILIH FOTO"
+            textSize = 12f
+            setOnClickListener { openBackgroundPicker() }
         }
 
-        preview = ImageView(this).apply {
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            adjustViewBounds = true
+        topRow.addView(
+            midiButton,
+            LinearLayout.LayoutParams(0, 48, 1f)
+        )
+
+        topRow.addView(
+            backgroundButton,
+            LinearLayout.LayoutParams(0, 48, 1f)
+        )
+
+        statusText = TextView(this).apply {
+            textSize = 12f
+            setTextColor(Color.rgb(0, 230, 90))
+            gravity = Gravity.CENTER
+            maxLines = 3
+            setPadding(4, 3, 4, 3)
         }
 
-        root.addView(
-            title,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
+        glView = GLSurfaceView(this).apply {
+            setEGLContextClientVersion(2)
+            setRenderer(renderer)
+            renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
+        }
+
+        val controlRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+
+        val playButton = Button(this).apply {
+            text = "PLAY"
+            setOnClickListener { renderer.play() }
+        }
+
+        val pauseButton = Button(this).apply {
+            text = "PAUSE"
+            setOnClickListener { renderer.pause() }
+        }
+
+        val stopButton = Button(this).apply {
+            text = "STOP"
+            setOnClickListener { renderer.stop() }
+        }
+
+        controlRow.addView(
+            playButton,
+            LinearLayout.LayoutParams(0, 48, 1f)
         )
 
-        root.addView(
-            version,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
+        controlRow.addView(
+            pauseButton,
+            LinearLayout.LayoutParams(0, 48, 1f)
         )
+
+        controlRow.addView(
+            stopButton,
+            LinearLayout.LayoutParams(0, 48, 1f)
+        )
+
+        root.addView(topRow)
 
         root.addView(
             statusText,
@@ -116,29 +148,15 @@ class MainActivity : Activity() {
         )
 
         root.addView(
-            midiButton,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                58
-            )
-        )
-
-        root.addView(
-            backgroundButton,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                58
-            )
-        )
-
-        root.addView(
-            preview,
+            glView,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 0,
                 1f
             )
         )
+
+        root.addView(controlRow)
 
         setContentView(root)
     }
@@ -179,94 +197,99 @@ class MainActivity : Activity() {
             return
         }
 
-        val uri = data.data!!
-
         when (requestCode) {
-            REQUEST_MIDI -> loadMidi(uri)
+            REQUEST_MIDI -> loadMidi(data.data!!)
 
             REQUEST_BACKGROUND -> {
-                preview.setImageURI(uri)
+                statusText.text =
+                    "Foto dipilih. Integrasi background menyusul."
             }
         }
     }
 
     private fun loadMidi(uri: Uri) {
-        statusText.text = "MEMBACA FILE MIDI..."
+        statusText.text = "MEMBACA MIDI..."
 
-        try {
-            val midiFile = File(cacheDir, "selected_song.mid")
+        Thread {
+            try {
+                val midiFile = File(cacheDir, "selected_song.mid")
 
-            contentResolver.openInputStream(uri).use { input ->
+                contentResolver.openInputStream(uri).use { input ->
+                    if (input == null) {
+                        runOnUiThread {
+                            statusText.text = "ERROR: File tidak bisa dibuka"
+                        }
+                        return@Thread
+                    }
 
-                if (input == null) {
-                    statusText.text = "ERROR: Cannot open MIDI"
-                    return
+                    FileOutputStream(midiFile).use { output ->
+                        input.copyTo(output)
+                    }
                 }
 
-                FileOutputStream(midiFile).use { output ->
-                    input.copyTo(output)
+                val result = nativeLoadMidi(midiFile.absolutePath)
+
+                if (!result.startsWith("FULL MIDI NOTE PARSE SUCCESS")) {
+                    runOnUiThread {
+                        statusText.text = result
+                    }
+                    return@Thread
+                }
+
+                val received = nativeGetNotes()
+
+                if (received == null || received.size % 5 != 0) {
+                    runOnUiThread {
+                        statusText.text = "ERROR: Data not tidak valid"
+                    }
+                    return@Thread
+                }
+
+                val noteCount = received.size / 5
+
+                var minPitch = 127
+                var maxPitch = 0
+
+                for (i in 0 until noteCount) {
+                    val pitch = received[i * 5 + 2].toInt()
+                    minPitch = minOf(minPitch, pitch)
+                    maxPitch = maxOf(maxPitch, pitch)
+                }
+
+                runOnUiThread {
+                    renderer.setNotes(received)
+
+                    val pitchRange = "$minPitch-$maxPitch"
+
+                    statusText.text =
+                        "VISUALIZER READY | Notes: $noteCount | Pitch: $pitchRange"
+
+                    glView.requestRender()
+                }
+
+            } catch (e: Exception) {
+                runOnUiThread {
+                    statusText.text =
+                        "ERROR: ${e.javaClass.simpleName}: ${e.message}"
                 }
             }
+        }.start()
+    }
 
-            // Parse MIDI menggunakan C++.
-            val result = nativeLoadMidi(midiFile.absolutePath)
+    override fun onResume() {
+        super.onResume()
 
-            if (!result.startsWith("FULL MIDI NOTE PARSE SUCCESS")) {
-                statusText.text = result
-                noteData = null
-                return
-            }
-
-            statusText.text =
-                "$result\n\nMENGAMBIL DATA NOT..."
-
-            // Ambil seluruh data not dari C++.
-            val received = nativeGetNotes()
-
-            if (received == null || received.size % 5 != 0) {
-                statusText.text =
-                    "$result\n\nERROR: Invalid note data"
-                noteData = null
-                return
-            }
-
-            noteData = received
-
-            val noteCount = received.size / 5
-
-            var minPitch = 127
-            var maxPitch = 0
-
-            for (i in 0 until noteCount) {
-                val pitch = received[i * 5 + 2].toInt()
-
-                if (pitch < minPitch) minPitch = pitch
-                if (pitch > maxPitch) maxPitch = pitch
-            }
-
-            val dataSizeKB =
-                received.size * 4.0 / 1024.0
-
-            val formattedSize = String.format(
-                Locale.US,
-                "%.2f",
-                dataSizeKB
-            )
-
-            statusText.text =
-                "$result\n\n" +
-                "ANDROID NOTE DATA BRIDGE SUCCESS\n" +
-                "Received notes: $noteCount\n" +
-                "Float values: ${received.size}\n" +
-                "Pitch range: $minPitch - $maxPitch\n" +
-                "Data size: $formattedSize KB\n\n" +
-                "ANDROID NOTE DATA READY"
-
-        } catch (e: Exception) {
-            noteData = null
-
-            statusText.text =
-                "ERROR: ${e.javaClass.simpleName}\n${e.message}"
+        if (::glView.isInitialized) {
+            glView.onResume()
         }
+    }
+
+    override fun onPause() {
+        if (::glView.isInitialized) {
+            renderer.pause()
+            glView.onPause()
+        }
+
+        super.onPause()
     }
 }
