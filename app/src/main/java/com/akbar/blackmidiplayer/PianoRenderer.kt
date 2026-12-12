@@ -1,0 +1,399 @@
+
+package com.akbar.blackmidiplayer
+
+import android.opengl.GLES20
+import android.opengl.GLSurfaceView
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import javax.microedition.khronos.egl.EGLConfig
+import javax.microedition.khronos.opengles.GL10
+import kotlin.math.max
+import kotlin.math.min
+
+class PianoRenderer : GLSurfaceView.Renderer {
+
+    companion object {
+        private const val FLOATS_PER_VERTEX = 5
+        private const val STRIDE = FLOATS_PER_VERTEX * 4
+        private const val VIEW_SECONDS = 5.0
+        private const val KEYBOARD_TOP = -0.66f
+        private const val PITCH_COUNT = 128
+    }
+
+    @Volatile
+    private var notes: FloatArray? = null
+
+    @Volatile
+    private var playing = false
+
+    @Volatile
+    private var currentTime = 0.0
+
+    @Volatile
+    private var duration = 0.0
+
+    private var lastFrameTime = 0L
+    private var program = 0
+    private var positionHandle = 0
+    private var colorHandle = 0
+
+    private var noteBuffer: FloatBuffer? = null
+    private var keyBuffer: FloatBuffer? = null
+
+    private val noteColors = arrayOf(
+        floatArrayOf(1f, 0.25f, 0.25f),
+        floatArrayOf(1f, 0.55f, 0.15f),
+        floatArrayOf(1f, 0.85f, 0.20f),
+        floatArrayOf(0.25f, 0.95f, 0.40f),
+        floatArrayOf(0.15f, 0.85f, 1f),
+        floatArrayOf(0.25f, 0.45f, 1f),
+        floatArrayOf(0.70f, 0.35f, 1f),
+        floatArrayOf(1f, 0.30f, 0.75f)
+    )
+
+    fun setNotes(data: FloatArray) {
+        notes = data
+
+        var maxEnd = 0.0
+        val count = data.size / 5
+
+        for (i in 0 until count) {
+            val end = data[i * 5 + 1].toDouble()
+            if (end > maxEnd) maxEnd = end
+        }
+
+        duration = maxEnd
+        currentTime = 0.0
+        playing = false
+    }
+
+    fun play() {
+        if (duration <= 0.0) return
+
+        if (currentTime >= duration) {
+            currentTime = 0.0
+        }
+
+        lastFrameTime = System.nanoTime()
+        playing = true
+    }
+
+    fun pause() {
+        playing = false
+    }
+
+    fun stop() {
+        playing = false
+        currentTime = 0.0
+    }
+
+    override fun onSurfaceCreated(
+        gl: GL10?,
+        config: EGLConfig?
+    ) {
+        GLES20.glClearColor(0.025f, 0.035f, 0.06f, 1f)
+
+        val vertexShader = """
+            attribute vec2 aPosition;
+            attribute vec3 aColor;
+            varying vec3 vColor;
+
+            void main() {
+                gl_Position = vec4(aPosition, 0.0, 1.0);
+                vColor = aColor;
+            }
+        """.trimIndent()
+
+        val fragmentShader = """
+            precision mediump float;
+            varying vec3 vColor;
+
+            void main() {
+                gl_FragColor = vec4(vColor, 1.0);
+            }
+        """.trimIndent()
+
+        val vertex = compileShader(
+            GLES20.GL_VERTEX_SHADER,
+            vertexShader
+        )
+
+        val fragment = compileShader(
+            GLES20.GL_FRAGMENT_SHADER,
+            fragmentShader
+        )
+
+        program = GLES20.glCreateProgram()
+        GLES20.glAttachShader(program, vertex)
+        GLES20.glAttachShader(program, fragment)
+        GLES20.glLinkProgram(program)
+
+        positionHandle =
+            GLES20.glGetAttribLocation(program, "aPosition")
+
+        colorHandle =
+            GLES20.glGetAttribLocation(program, "aColor")
+
+        GLES20.glUseProgram(program)
+
+        val capacity = 128 * 6 * FLOATS_PER_VERTEX
+
+        keyBuffer = ByteBuffer.allocateDirect(
+            capacity * 4
+        ).order(ByteOrder.nativeOrder()).asFloatBuffer()
+    }
+
+    override fun onSurfaceChanged(
+        gl: GL10?,
+        width: Int,
+        height: Int
+    ) {
+        GLES20.glViewport(0, 0, width, height)
+    }
+
+    override fun onDrawFrame(gl: GL10?) {
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+
+        updatePlayback()
+
+        GLES20.glUseProgram(program)
+
+        drawNotes()
+        drawKeyboard()
+    }
+
+    private fun updatePlayback() {
+        if (!playing) return
+
+        val now = System.nanoTime()
+
+        if (lastFrameTime != 0L) {
+            val delta =
+                (now - lastFrameTime) / 1_000_000_000.0
+
+            currentTime += delta
+        }
+
+        lastFrameTime = now
+
+        if (currentTime >= duration) {
+            currentTime = duration
+            playing = false
+        }
+    }
+
+    private fun drawNotes() {
+        val data = notes ?: return
+        val count = data.size / 5
+
+        if (count == 0) return
+
+        val required =
+            count * 6 * FLOATS_PER_VERTEX
+
+        if (noteBuffer == null ||
+            noteBuffer!!.capacity() < required
+        ) {
+            noteBuffer = ByteBuffer.allocateDirect(
+                required * 4
+            ).order(ByteOrder.nativeOrder()).asFloatBuffer()
+        }
+
+        val buffer = noteBuffer ?: return
+        buffer.clear()
+
+        val pixelsPerSecond =
+            1.66f / VIEW_SECONDS.toFloat()
+
+        val windowEnd = currentTime + VIEW_SECONDS
+
+        var vertices = 0
+
+        for (i in 0 until count) {
+            val offset = i * 5
+
+            val start = data[offset].toDouble()
+            val end = data[offset + 1].toDouble()
+            val pitch = data[offset + 2].toInt()
+            val channel = data[offset + 3].toInt()
+            val velocity = data[offset + 4].toFloat()
+
+            if (pitch !in 0 until PITCH_COUNT) continue
+            if (end <= currentTime) continue
+            if (start >= windowEnd) continue
+            if (end <= start) continue
+
+            val x1 =
+                -1f + (pitch.toFloat() / PITCH_COUNT) * 2f
+
+            val x2 =
+                -1f + ((pitch + 1).toFloat() / PITCH_COUNT) * 2f
+
+            val y1 = KEYBOARD_TOP +
+                ((start - currentTime) *
+                    pixelsPerSecond).toFloat()
+
+            val y2 = KEYBOARD_TOP +
+                ((end - currentTime) *
+                    pixelsPerSecond).toFloat()
+
+            val color = noteColors[
+                ((channel % noteColors.size) +
+                    noteColors.size) % noteColors.size
+            ]
+
+            val brightness = 0.55f +
+                (velocity.coerceIn(0f, 127f) / 127f) * 0.45f
+
+            putRect(
+                buffer,
+                x1,
+                max(-1f, y1),
+                x2,
+                min(1f, y2),
+                color[0] * brightness,
+                color[1] * brightness,
+                color[2] * brightness
+            )
+
+            vertices += 6
+        }
+
+        if (vertices > 0) {
+            drawBuffer(buffer, vertices)
+        }
+    }
+
+    private fun drawKeyboard() {
+        val buffer = keyBuffer ?: return
+        buffer.clear()
+
+        val keyWidth = 2f / PITCH_COUNT
+
+        for (pitch in 0 until PITCH_COUNT) {
+            if (isBlackKey(pitch)) continue
+
+            val x1 = -1f + pitch * keyWidth
+            val x2 = x1 + keyWidth
+
+            putRect(
+                buffer,
+                x1, -1f,
+                x2, KEYBOARD_TOP,
+                0.92f, 0.94f, 0.98f
+            )
+        }
+
+        for (pitch in 0 until PITCH_COUNT) {
+            if (!isBlackKey(pitch)) continue
+
+            val x1 = -1f + pitch * keyWidth
+            val center = x1 + keyWidth / 2f
+            val halfWidth = keyWidth * 0.34f
+
+            putRect(
+                buffer,
+                center - halfWidth,
+                -1f,
+                center + halfWidth,
+                -0.78f,
+                0.035f, 0.045f, 0.065f
+            )
+        }
+
+        drawBuffer(buffer, 128 * 6)
+    }
+
+    private fun isBlackKey(pitch: Int): Boolean {
+        return when (pitch % 12) {
+            1, 3, 6, 8, 10 -> true
+            else -> false
+        }
+    }
+
+    private fun putRect(
+        buffer: FloatBuffer,
+        x1: Float,
+        y1: Float,
+        x2: Float,
+        y2: Float,
+        r: Float,
+        g: Float,
+        b: Float
+    ) {
+        buffer.put(x1).put(y1).put(r).put(g).put(b)
+        buffer.put(x2).put(y1).put(r).put(g).put(b)
+        buffer.put(x1).put(y2).put(r).put(g).put(b)
+
+        buffer.put(x1).put(y2).put(r).put(g).put(b)
+        buffer.put(x2).put(y1).put(r).put(g).put(b)
+        buffer.put(x2).put(y2).put(r).put(g).put(b)
+    }
+
+    private fun drawBuffer(
+        buffer: FloatBuffer,
+        vertexCount: Int
+    ) {
+        buffer.position(0)
+
+        GLES20.glEnableVertexAttribArray(positionHandle)
+        GLES20.glEnableVertexAttribArray(colorHandle)
+
+        GLES20.glVertexAttribPointer(
+            positionHandle,
+            2,
+            GLES20.GL_FLOAT,
+            false,
+            STRIDE,
+            buffer
+        )
+
+        buffer.position(2)
+
+        GLES20.glVertexAttribPointer(
+            colorHandle,
+            3,
+            GLES20.GL_FLOAT,
+            false,
+            STRIDE,
+            buffer
+        )
+
+        GLES20.glDrawArrays(
+            GLES20.GL_TRIANGLES,
+            0,
+            vertexCount
+        )
+
+        GLES20.glDisableVertexAttribArray(positionHandle)
+        GLES20.glDisableVertexAttribArray(colorHandle)
+    }
+
+    private fun compileShader(
+        type: Int,
+        source: String
+    ): Int {
+        val shader = GLES20.glCreateShader(type)
+
+        GLES20.glShaderSource(shader, source)
+        GLES20.glCompileShader(shader)
+
+        val status = IntArray(1)
+
+        GLES20.glGetShaderiv(
+            shader,
+            GLES20.GL_COMPILE_STATUS,
+            status,
+            0
+        )
+
+        if (status[0] == 0) {
+            val error = GLES20.glGetShaderInfoLog(shader)
+            GLES20.glDeleteShader(shader)
+            throw RuntimeException("Shader error: $error")
+        }
+
+        return shader
+    }
+}
