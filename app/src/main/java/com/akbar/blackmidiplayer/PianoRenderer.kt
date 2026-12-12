@@ -19,6 +19,25 @@ class PianoRenderer : GLSurfaceView.Renderer {
         private const val VIEW_SECONDS = 5.0
         private const val KEYBOARD_TOP = -0.66f
         private const val PITCH_COUNT = 128
+
+        private fun isBlackPitch(pitch: Int): Boolean {
+            return when (pitch % 12) {
+                1, 3, 6, 8, 10 -> true
+                else -> false
+            }
+        }
+
+        // Jumlah tuts putih sebelum setiap pitch MIDI.
+        private val WHITE_INDEX = IntArray(PITCH_COUNT).apply {
+            var index = 0
+            for (pitch in 0 until PITCH_COUNT) {
+                this[pitch] = index
+                if (!isBlackPitch(pitch)) index++
+            }
+        }
+
+        private val WHITE_KEY_COUNT =
+            (0 until PITCH_COUNT).count { !isBlackPitch(it) }
     }
 
     @Volatile
@@ -40,6 +59,10 @@ class PianoRenderer : GLSurfaceView.Renderer {
 
     private var noteBuffer: FloatBuffer? = null
     private var keyBuffer: FloatBuffer? = null
+
+    // Warna note aktif pada setiap pitch.
+    private val activeKeys = BooleanArray(PITCH_COUNT)
+    private val activeColors = FloatArray(PITCH_COUNT * 3)
 
     private val noteColors = arrayOf(
         floatArrayOf(1f, 0.25f, 0.25f),
@@ -137,10 +160,11 @@ class PianoRenderer : GLSurfaceView.Renderer {
 
         GLES20.glUseProgram(program)
 
-        val capacity = 128 * 6 * FLOATS_PER_VERTEX
+        val keyCapacity =
+            PITCH_COUNT * 6 * FLOATS_PER_VERTEX
 
         keyBuffer = ByteBuffer.allocateDirect(
-            capacity * 4
+            keyCapacity * 4
         ).order(ByteOrder.nativeOrder()).asFloatBuffer()
     }
 
@@ -203,10 +227,14 @@ class PianoRenderer : GLSurfaceView.Renderer {
         val buffer = noteBuffer ?: return
         buffer.clear()
 
+        activeKeys.fill(false)
+
         val pixelsPerSecond =
             1.66f / VIEW_SECONDS.toFloat()
 
         val windowEnd = currentTime + VIEW_SECONDS
+
+        val whiteWidth = 2f / WHITE_KEY_COUNT
 
         var vertices = 0
 
@@ -224,11 +252,27 @@ class PianoRenderer : GLSurfaceView.Renderer {
             if (start >= windowEnd) continue
             if (end <= start) continue
 
-            val x1 =
-                -1f + (pitch.toFloat() / PITCH_COUNT) * 2f
+            val isBlack = isBlackPitch(pitch)
+            val whiteIndex = WHITE_INDEX[pitch]
 
-            val x2 =
-                -1f + ((pitch + 1).toFloat() / PITCH_COUNT) * 2f
+            val x1: Float
+            val x2: Float
+
+            if (isBlack) {
+                val center =
+                    -1f + whiteIndex * whiteWidth
+
+                val halfWidth = whiteWidth * 0.29f
+
+                x1 = center - halfWidth
+                x2 = center + halfWidth
+            } else {
+                val left =
+                    -1f + whiteIndex * whiteWidth
+
+                x1 = left + whiteWidth * 0.05f
+                x2 = left + whiteWidth * 0.95f
+            }
 
             val y1 = KEYBOARD_TOP +
                 ((start - currentTime) *
@@ -246,15 +290,27 @@ class PianoRenderer : GLSurfaceView.Renderer {
             val brightness = 0.55f +
                 (velocity.coerceIn(0f, 127f) / 127f) * 0.45f
 
+            val r = color[0] * brightness
+            val g = color[1] * brightness
+            val b = color[2] * brightness
+
+            // Tandai tuts yang sedang ditekan oleh note.
+            if (start <= currentTime && end > currentTime) {
+                activeKeys[pitch] = true
+
+                val colorOffset = pitch * 3
+                activeColors[colorOffset] = r
+                activeColors[colorOffset + 1] = g
+                activeColors[colorOffset + 2] = b
+            }
+
             putRect(
                 buffer,
                 x1,
                 max(-1f, y1),
                 x2,
                 min(1f, y2),
-                color[0] * brightness,
-                color[1] * brightness,
-                color[2] * brightness
+                r, g, b
             )
 
             vertices += 6
@@ -269,47 +325,77 @@ class PianoRenderer : GLSurfaceView.Renderer {
         val buffer = keyBuffer ?: return
         buffer.clear()
 
-        val keyWidth = 2f / PITCH_COUNT
+        val whiteWidth = 2f / WHITE_KEY_COUNT
 
+        var vertices = 0
+
+        // Gambar semua tuts putih terlebih dahulu.
         for (pitch in 0 until PITCH_COUNT) {
-            if (isBlackKey(pitch)) continue
+            if (isBlackPitch(pitch)) continue
 
-            val x1 = -1f + pitch * keyWidth
-            val x2 = x1 + keyWidth
+            val index = WHITE_INDEX[pitch]
+            val x1 = -1f + index * whiteWidth
+            val x2 = x1 + whiteWidth
 
-            putRect(
-                buffer,
-                x1, -1f,
-                x2, KEYBOARD_TOP,
-                0.92f, 0.94f, 0.98f
-            )
+            if (activeKeys[pitch]) {
+                val offset = pitch * 3
+
+                putRect(
+                    buffer,
+                    x1, -1f,
+                    x2, KEYBOARD_TOP,
+                    activeColors[offset],
+                    activeColors[offset + 1],
+                    activeColors[offset + 2]
+                )
+            } else {
+                putRect(
+                    buffer,
+                    x1, -1f,
+                    x2, KEYBOARD_TOP,
+                    0.92f, 0.94f, 0.98f
+                )
+            }
+
+            vertices += 6
         }
 
+        // Gambar tuts hitam di atas tuts putih.
         for (pitch in 0 until PITCH_COUNT) {
-            if (!isBlackKey(pitch)) continue
+            if (!isBlackPitch(pitch)) continue
 
-            val x1 = -1f + pitch * keyWidth
-            val center = x1 + keyWidth / 2f
-            val halfWidth = keyWidth * 0.34f
+            val index = WHITE_INDEX[pitch]
+            val center = -1f + index * whiteWidth
+            val halfWidth = whiteWidth * 0.29f
 
-            putRect(
-                buffer,
-                center - halfWidth,
-                -1f,
-                center + halfWidth,
-                -0.78f,
-                0.035f, 0.045f, 0.065f
-            )
+            if (activeKeys[pitch]) {
+                val offset = pitch * 3
+
+                putRect(
+                    buffer,
+                    center - halfWidth,
+                    -0.82f,
+                    center + halfWidth,
+                    KEYBOARD_TOP,
+                    activeColors[offset],
+                    activeColors[offset + 1],
+                    activeColors[offset + 2]
+                )
+            } else {
+                putRect(
+                    buffer,
+                    center - halfWidth,
+                    -0.82f,
+                    center + halfWidth,
+                    KEYBOARD_TOP,
+                    0.035f, 0.045f, 0.065f
+                )
+            }
+
+            vertices += 6
         }
 
-        drawBuffer(buffer, 128 * 6)
-    }
-
-    private fun isBlackKey(pitch: Int): Boolean {
-        return when (pitch % 12) {
-            1, 3, 6, 8, 10 -> true
-            else -> false
-        }
+        drawBuffer(buffer, vertices)
     }
 
     private fun putRect(
