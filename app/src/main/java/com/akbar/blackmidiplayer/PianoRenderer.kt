@@ -27,7 +27,6 @@ class PianoRenderer : GLSurfaceView.Renderer {
             }
         }
 
-        // Jumlah tuts putih sebelum setiap pitch MIDI.
         private val WHITE_INDEX = IntArray(PITCH_COUNT).apply {
             var index = 0
             for (pitch in 0 until PITCH_COUNT) {
@@ -52,7 +51,15 @@ class PianoRenderer : GLSurfaceView.Renderer {
     @Volatile
     private var duration = 0.0
 
+    @Volatile
+    var onStatsUpdate: ((Int, Int) -> Unit)? = null
+
+    private var sortedStarts = FloatArray(0)
+
     private var lastFrameTime = 0L
+    private var statsStartTime = 0L
+    private var statsFrameCount = 0
+
     private var program = 0
     private var positionHandle = 0
     private var colorHandle = 0
@@ -60,7 +67,6 @@ class PianoRenderer : GLSurfaceView.Renderer {
     private var noteBuffer: FloatBuffer? = null
     private var keyBuffer: FloatBuffer? = null
 
-    // Warna note aktif pada setiap pitch.
     private val activeKeys = BooleanArray(PITCH_COUNT)
     private val activeColors = FloatArray(PITCH_COUNT * 3)
 
@@ -78,17 +84,31 @@ class PianoRenderer : GLSurfaceView.Renderer {
     fun setNotes(data: FloatArray) {
         notes = data
 
-        var maxEnd = 0.0
         val count = data.size / 5
+        var maxEnd = 0.0
+
+        sortedStarts = FloatArray(count)
 
         for (i in 0 until count) {
-            val end = data[i * 5 + 1].toDouble()
-            if (end > maxEnd) maxEnd = end
+            val offset = i * 5
+            val start = data[offset]
+            val end = data[offset + 1]
+
+            sortedStarts[i] = start
+
+            if (end > maxEnd) {
+                maxEnd = end.toDouble()
+            }
         }
+
+        sortedStarts.sort()
 
         duration = maxEnd
         currentTime = 0.0
         playing = false
+
+        statsFrameCount = 0
+        statsStartTime = 0L
     }
 
     fun play() {
@@ -109,6 +129,30 @@ class PianoRenderer : GLSurfaceView.Renderer {
     fun stop() {
         playing = false
         currentTime = 0.0
+    }
+
+    fun getDuration(): Double {
+        return duration
+    }
+
+    private fun getPlayedCount(): Int {
+        val time = currentTime.toFloat()
+
+        var low = 0
+        var high = sortedStarts.size
+
+        // Binary search: jumlah note dengan start <= waktu sekarang.
+        while (low < high) {
+            val mid = (low + high) ushr 1
+
+            if (sortedStarts[mid] <= time) {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+
+        return low
     }
 
     override fun onSurfaceCreated(
@@ -160,11 +204,10 @@ class PianoRenderer : GLSurfaceView.Renderer {
 
         GLES20.glUseProgram(program)
 
-        val keyCapacity =
-            PITCH_COUNT * 6 * FLOATS_PER_VERTEX
+        val capacity = PITCH_COUNT * 6 * FLOATS_PER_VERTEX
 
         keyBuffer = ByteBuffer.allocateDirect(
-            keyCapacity * 4
+            capacity * 4
         ).order(ByteOrder.nativeOrder()).asFloatBuffer()
     }
 
@@ -185,6 +228,7 @@ class PianoRenderer : GLSurfaceView.Renderer {
 
         drawNotes()
         drawKeyboard()
+        updateStats()
     }
 
     private fun updatePlayback() {
@@ -204,6 +248,36 @@ class PianoRenderer : GLSurfaceView.Renderer {
         if (currentTime >= duration) {
             currentTime = duration
             playing = false
+        }
+    }
+
+    private fun updateStats() {
+        val now = System.nanoTime()
+
+        if (statsStartTime == 0L) {
+            statsStartTime = now
+            statsFrameCount = 0
+        }
+
+        statsFrameCount++
+
+        val elapsed = now - statsStartTime
+
+        if (elapsed >= 500_000_000L) {
+            val fps = (
+                statsFrameCount.toDouble() *
+                    1_000_000_000.0 / elapsed
+                ).toInt()
+
+            val played = getPlayedCount()
+
+            onStatsUpdate?.invoke(
+                fps.coerceAtLeast(0),
+                played
+            )
+
+            statsStartTime = now
+            statsFrameCount = 0
         }
     }
 
@@ -227,14 +301,13 @@ class PianoRenderer : GLSurfaceView.Renderer {
         val buffer = noteBuffer ?: return
         buffer.clear()
 
-        activeKeys.fill(false)
-
         val pixelsPerSecond =
             1.66f / VIEW_SECONDS.toFloat()
 
         val windowEnd = currentTime + VIEW_SECONDS
-
         val whiteWidth = 2f / WHITE_KEY_COUNT
+
+        activeKeys.fill(false)
 
         var vertices = 0
 
@@ -294,7 +367,6 @@ class PianoRenderer : GLSurfaceView.Renderer {
             val g = color[1] * brightness
             val b = color[2] * brightness
 
-            // Tandai tuts yang sedang ditekan oleh note.
             if (start <= currentTime && end > currentTime) {
                 activeKeys[pitch] = true
 
@@ -326,10 +398,9 @@ class PianoRenderer : GLSurfaceView.Renderer {
         buffer.clear()
 
         val whiteWidth = 2f / WHITE_KEY_COUNT
-
         var vertices = 0
 
-        // Gambar semua tuts putih terlebih dahulu.
+        // Tuts putih.
         for (pitch in 0 until PITCH_COUNT) {
             if (isBlackPitch(pitch)) continue
 
@@ -360,7 +431,7 @@ class PianoRenderer : GLSurfaceView.Renderer {
             vertices += 6
         }
 
-        // Gambar tuts hitam di atas tuts putih.
+        // Tuts hitam yang lebih pendek.
         for (pitch in 0 until PITCH_COUNT) {
             if (!isBlackPitch(pitch)) continue
 
